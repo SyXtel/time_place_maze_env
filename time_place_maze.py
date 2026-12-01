@@ -18,8 +18,18 @@ class TimePlaceMazeEnv(gym.Env):
         self.window= None
         self.clock = None
 
+        self.step_count = 0
+        self.travel_distance = 0
+
         self.maze = np.array([list(row) for row in schema])
         self.height, self.width = self.maze.shape
+        self.doors = {
+            "0": True,
+            "1": True,
+            "2": True,
+            "3": False,
+            "4": True
+        }
 
         self.action_space = spaces.Discrete(5)
         
@@ -39,6 +49,9 @@ class TimePlaceMazeEnv(gym.Env):
         self.start_position = np.array([x, y], dtype=np.int64)
         self.agent_position = self.start_position.copy()
 
+        y, x = np.argwhere(self.maze == "R")[0]
+        self.reward_position = np.array([x, y], dtype=np.int64)
+
         if self.debug:
             print("Environment initialized.")
             print("Maze Layout:")
@@ -49,6 +62,33 @@ class TimePlaceMazeEnv(gym.Env):
 
     def _get_obs(self):
         return self.agent_position.copy()
+
+    def _get_info(self):
+        return {
+            "step_count": self.step_count,
+            "travel_distance": self.travel_distance
+        }
+
+    def _is_walkable(self, position):
+        x, y = position
+
+        if not (0 <= x < self.width and 0 <= y < self.height):
+            return False
+
+        tile = self.maze[y, x]
+
+        if tile == "#":
+            return False
+
+        if tile in self.doors:
+            return self.doors[tile]
+
+        return True
+
+    def _get_reward(self):
+        if np.array_equal(self.agent_position, self.reward_position):
+            return 1.0
+        return 0.0
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
@@ -66,30 +106,34 @@ class TimePlaceMazeEnv(gym.Env):
             print("Start Position:", self.start_position)
             print("\n")
 
-        return self._get_obs(), self.info
+        return self._get_obs(), self._get_info()
 
     def step(self, action):
+        self.step_count += 1
         direction = self.action_to_direction[action]
         new_position = self.agent_position + direction
 
-        x, y = new_position
-
-        # Ensure the agent stays within bounds
-        if 0 <= x < self.width and 0 <= y < self.height:
-            # Check if the new position is a wall
-            if self.maze[y, x] != '#':
-                self.agent_position = new_position
+        if self._is_walkable(new_position):
+            self.agent_position = new_position
+            self.travel_distance += 1
 
         if self.render_mode == "human":
             self._render_frame()
 
+        reward = self._get_reward()
+        terminated = reward > 0
+        truncated = False
+
         if self.debug:
             print("Action:", action)
             self.print_state()
-            print("New Position:", self.agent_position)
+            if terminated:
+                print("Reward collected at position:", self.agent_position)
+            else:
+                print("New Position:", self.agent_position)
             print("\n")
 
-        return self._get_obs(), 0.0, False, False, {}
+        return self._get_obs(), reward, terminated, truncated, self._get_info()
 
     def print_state(self):
         print(self.get_state())
@@ -128,8 +172,9 @@ class TimePlaceMazeEnv(gym.Env):
         colors = {
             '#': (0, 0, 0),        # Wall
             '.': (255, 255, 255),  # Floor
-            'D': (255, 0, 0),      # Door
-            'S': (0, 255, 0),      # Start
+            'C': (255, 0, 0),      # Closed Door
+            'O': (0, 255, 0),      # Open Door
+            'S': (200, 200, 200),  # Start
             'A': (0, 0, 255),      # Agent
             'R': (255, 255, 0)     # Reward
         }
@@ -146,11 +191,12 @@ class TimePlaceMazeEnv(gym.Env):
                     self.cell_size
                 )
 
-                pygame.draw.rect(
-                    self.window,
-                    colors[tile],
-                    rect
-                )
+                if tile in self.doors:            
+                    color = colors["O"] if self.doors[tile] else colors["C"]
+                else:
+                    color = colors[tile]
+
+                pygame.draw.rect(self.window, color, rect)
 
         x, y = self.agent_position
 
@@ -163,7 +209,7 @@ class TimePlaceMazeEnv(gym.Env):
             self.window,
             colors['A'],
             center,
-            self.cell_size // 2
+            self.cell_size // 3
         )
 
         pygame.event.pump()
